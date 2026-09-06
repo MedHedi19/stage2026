@@ -19,11 +19,15 @@ async function bootstrap() {
 
   const allowedOrigins = configService
     .get<string>('ALLOWED_ORIGINS')
-    ?.split(',') || ['http://localhost:5173'];
+    ?.split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0) || ['http://localhost:8080'];
+
   app.enableCors({
     origin: allowedOrigins,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
   });
 
   (app as any).set('trust proxy', 1);
