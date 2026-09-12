@@ -4,6 +4,8 @@ import {
   OnGatewayInit,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  SubscribeMessage,
+  MessageBody,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { Interval } from '@nestjs/schedule';
@@ -47,6 +49,14 @@ export class RealtimeGateway
 
   handleDisconnect(client: Socket) {
     this.logger.log(`Client disconnected: ${client.id}`);
+  }
+
+  @SubscribeMessage('ping_latency')
+  handlePing(@MessageBody() data: { clientTime: number }) {
+    return {
+      clientTime: data?.clientTime || Date.now(),
+      serverTime: Date.now(),
+    };
   }
 
   @Interval(1000)
