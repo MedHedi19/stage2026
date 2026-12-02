@@ -52,6 +52,9 @@ export class RealtimeGateway
   private partialLineBuffer = '';
   private fileWatcher: fs.FSWatcher | null = null;
   private lastFallbackPollAt = 0;
+  private lastAlertAt: string | null = null;
+  private alertsProcessedCount = 0;
+  private lastStreamError: string | null = null;
 
   @WebSocketServer()
   server: Server;
@@ -127,12 +130,38 @@ export class RealtimeGateway
       this.logger.log(
         `Real-time alert tailing active on ${this.alertsFilePath}`,
       );
+      this.lastStreamError = null;
     } catch (error: any) {
       this.fileModeEnabled = false;
+      this.lastStreamError = error.message;
       this.logger.warn(
         `Cannot read ${this.alertsFilePath} (${error.message}); using OpenSearch polling fallback`,
       );
     }
+  }
+
+  getStreamStatus() {
+    let alertsFileMtime: string | null = null;
+    let alertsFileSizeBytes: number | null = null;
+    try {
+      const stat = fs.statSync(this.alertsFilePath);
+      alertsFileMtime = stat.mtime.toISOString();
+      alertsFileSizeBytes = stat.size;
+    } catch {
+      // Ignore if file doesn't exist or isn't readable
+    }
+
+    return {
+      mode: this.fileModeEnabled ? 'file-tail' : 'opensearch-fallback',
+      alertsFilePath: this.alertsFilePath,
+      fileReadable: this.fileModeEnabled,
+      alertsFileMtime,
+      alertsFileSizeBytes,
+      lastAlertAt: this.lastAlertAt,
+      alertsProcessedCount: this.alertsProcessedCount,
+      connectedClients: this.server?.engine?.clientsCount ?? 0,
+      lastError: this.lastStreamError,
+    };
   }
 
   @Interval(250)
@@ -277,6 +306,7 @@ export class RealtimeGateway
         this.emitAndProcessAlert(alert);
       }
     } catch (error: any) {
+      this.lastStreamError = error.message;
       this.logger.warn(`Realtime polling skipped: ${error.message}`);
     } finally {
       this.isPolling = false;
@@ -289,6 +319,9 @@ export class RealtimeGateway
     }
 
     this.seenAlertIds.add(alert.id);
+    this.alertsProcessedCount += 1;
+    this.lastAlertAt = new Date().toISOString();
+    this.lastStreamError = null;
     if (this.seenAlertIds.size > 2000) {
       const recent = Array.from(this.seenAlertIds).slice(-1000);
       this.seenAlertIds = new Set(recent);

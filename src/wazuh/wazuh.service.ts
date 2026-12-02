@@ -119,6 +119,40 @@ export class WazuhService {
     }
   }
 
+  async getIndexerHealth(): Promise<{
+    status: string;
+    clusterName?: string;
+    numberOfNodes?: number;
+    activeShards?: number;
+    latencyMs: number;
+  }> {
+    const start = Date.now();
+    const { url, user, password } = this.getApiConfig();
+    const indexerUrl = url.replace(':55000', ':9200');
+    const indexerUser =
+      this.configService.get<string>('WAZUH_INDEXER_USER') || user;
+    const indexerPassword =
+      this.configService.get<string>('WAZUH_INDEXER_PASSWORD') || password;
+
+    const response = await lastValueFrom(
+      this.httpService.get(`${indexerUrl}/_cluster/health`, {
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${indexerUser}:${indexerPassword}`).toString('base64')}`,
+        },
+        httpsAgent: this.httpsAgent,
+        timeout: 4000,
+      }),
+    );
+
+    return {
+      status: response.data?.status || 'unknown',
+      clusterName: response.data?.cluster_name,
+      numberOfNodes: response.data?.number_of_nodes,
+      activeShards: response.data?.active_shards,
+      latencyMs: Date.now() - start,
+    };
+  }
+
   async fetchAgents(): Promise<any[]> {
     console.log('[Wazuh] Fetching agents...');
     try {

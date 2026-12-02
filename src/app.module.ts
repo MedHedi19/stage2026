@@ -16,6 +16,7 @@ import { RealtimeModule } from './realtime/realtime.module';
 import { ReportsModule } from './reports/reports.module';
 import { AssistantModule } from './assistant/assistant.module';
 import { FirewallModule } from './firewall/firewall.module';
+import { MonitoringModule } from './monitoring/monitoring.module';
 
 // Entities
 import { User } from './users/entities/user.entity';
@@ -77,6 +78,7 @@ import { FirewallHistory } from './firewall/entities/firewall-history.entity';
     ReportsModule,
     AssistantModule,
     FirewallModule,
+    MonitoringModule,
   ],
   controllers: [AppController],
   providers: [AppService],

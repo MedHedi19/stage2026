@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
@@ -21,6 +21,8 @@ import { FirewallListType } from '../firewall/entities/firewall-history.entity';
 import { BlockSource } from '../firewall/entities/blacklist-entry.entity';
 import { ReportType } from '../reports/report-types.enum';
 import { UserRole } from '../users/entities/user.entity';
+import { MonitoringService } from '../monitoring/monitoring.service';
+import { resolveAlertMitre } from '../common/mitre-mapper';
 import {
   ASSISTANT_FUNCTION_DECLARATIONS,
   AssistantMutation,
@@ -42,6 +44,7 @@ export class AssistantService {
     private readonly firewallHistoryService: FirewallHistoryService,
     private readonly threatIntelService: ThreatIntelService,
     private readonly threatFeedScheduler: ThreatFeedScheduler,
+    @Optional() private readonly monitoringService?: MonitoringService,
   ) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -69,6 +72,8 @@ OUTILS DISPONIBLES (appelle-les selon l'intention, pas selon des mots-clés) :
 - check_ip_reputation : vérifier la réputation, le score de menace multi-source (AbuseIPDB, VirusTotal, AlienVault, GreyNoise), la localisation géographique (pays, ville/town, région) et le fournisseur/ISP d'une adresse IP
 - sync_threat_feed : synchroniser automatiquement le flux de menaces AbuseIPDB (IPs à haute confiance ≥95%)
 - get_country_stats : obtenir les statistiques géographiques des IP blacklistées (top pays, distribution géographique)
+- query_mitre_alerts : rechercher ou résumer les détections MITRE ATT&CK (par code technique T1046/T1190/etc., tactique, ou vue globale récente)
+- get_system_health : vérifier l'état de santé en temps réel des services (Suricata, Wazuh Manager/Indexer, Filebeat, MySQL, flux temps réel, ipset), des agents et des ressources CPU/RAM/disque du serveur
 
 COMPORTEMENT :
 - RÉPONSE TOUJOURS dans la même langue que l'utilisateur (français ou anglais).
@@ -97,6 +102,8 @@ AVAILABLE TOOLS (call them based on intent, not keywords):
 - check_ip_reputation: check multi-source IP reputation, threat score (AbuseIPDB, VirusTotal, AlienVault, GreyNoise), geographic location (country, city/town, region), and ISP
 - sync_threat_feed: automatically sync AbuseIPDB threat feed (high confidence IPs ≥95%)
 - get_country_stats: get geographic statistics of blacklisted IPs (top countries, geographic distribution)
+- query_mitre_alerts: search or summarize MITRE ATT&CK detections (by technique ID like T1046/T1190, tactic like Discovery, or overall recent summary)
+- get_system_health: check real-time service health (Suricata, Wazuh Manager/Indexer, Filebeat, MySQL, real-time stream, ipset), Wazuh agents, and server CPU/RAM/disk metrics
 
 BEHAVIOR:
 - ALWAYS respond in the same language as the user (French or English).
@@ -143,12 +150,18 @@ BEHAVIOR:
         return `Aucun détail trouvé pour l'alerte ID ${alertId}.`;
       }
 
+      const mitre = alert.rule?.mitre || resolveAlertMitre(alert);
+      const mitreText = mitre?.id?.length
+        ? `${mitre.id.join(', ')} (${mitre.technique?.join(', ') || 'N/A'}) — Tactique(s): ${mitre.tactic?.join(', ') || 'N/A'}`
+        : 'Aucune technique MITRE mappée';
+
       return `
 Alerte de sécurité (Suricata/Wazuh) :
 - ID : ${alert.id || alertId}
 - Signature : ${alert.rule?.description || 'N/A'}
 - Sévérité : ${alert.rule?.level || 'N/A'}
 - Catégorie : ${alert.rule?.groups?.join(', ') || 'N/A'}
+- MITRE ATT&CK : ${mitreText}
 - IP source : ${alert.data?.src_ip || 'N/A'}
 - IP destination : ${alert.data?.dest_ip || 'N/A'}
 - Port destination : ${alert.data?.dest_port || 'N/A'}
@@ -704,6 +717,107 @@ Analyse cette alerte et réponds STRICTEMENT en JSON (sans markdown) :
             })),
             total: countryStats.length,
             message: `${countryStats.length} pays représentés dans la blacklist.`,
+          },
+        };
+      }
+
+      case 'query_mitre_alerts': {
+        const query = String(args.query || '').trim().toLowerCase();
+        const hours = Math.max(1, Math.min(168, Number(args.hours) || 24));
+        const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
+        const since = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+
+        const alerts = await this.wazuhService.fetchRecentAlerts({
+          startDate: since,
+          limit: 500,
+        });
+
+        const enriched = alerts
+          .map((alert) => ({
+            alert,
+            mitre: alert.rule?.mitre || resolveAlertMitre(alert),
+          }))
+          .filter(({ mitre }) => Boolean(mitre && mitre.id.length > 0))
+          .filter(({ mitre }) => {
+            if (!query) return true;
+            const hay = [
+              ...(mitre?.id || []),
+              ...(mitre?.tactic || []),
+              ...(mitre?.technique || []),
+            ]
+              .join(' ')
+              .toLowerCase();
+            return hay.includes(query);
+          });
+
+        const byTechnique = new Map<
+          string,
+          { id: string; name: string; tactics: string[]; count: number; ips: Set<string> }
+        >();
+
+        for (const { alert, mitre } of enriched) {
+          mitre!.id.forEach((id, idx) => {
+            const name = mitre!.technique[idx] || mitre!.technique[0] || id;
+            const existing = byTechnique.get(id);
+            if (existing) {
+              existing.count += 1;
+              if (alert.data?.src_ip) existing.ips.add(alert.data.src_ip);
+            } else {
+              const ips = new Set<string>();
+              if (alert.data?.src_ip) ips.add(alert.data.src_ip);
+              byTechnique.set(id, {
+                id,
+                name,
+                tactics: mitre!.tactic,
+                count: 1,
+                ips,
+              });
+            }
+          });
+        }
+
+        return {
+          result: {
+            success: true,
+            hours,
+            filter: query || null,
+            totalMatchedAlerts: enriched.length,
+            techniques: Array.from(byTechnique.values())
+              .map((t) => ({
+                id: t.id,
+                technique: t.name,
+                tactics: t.tactics,
+                count: t.count,
+                sourceIps: Array.from(t.ips).slice(0, 10),
+              }))
+              .sort((a, b) => b.count - a.count),
+            recentAlerts: enriched.slice(0, limit).map(({ alert, mitre }) => ({
+              id: alert.id,
+              timestamp: alert.timestamp,
+              signature: alert.rule?.description,
+              level: alert.rule?.level,
+              srcIp: alert.data?.src_ip || null,
+              destIp: alert.data?.dest_ip || null,
+              mitre,
+            })),
+          },
+        };
+      }
+
+      case 'get_system_health': {
+        if (!this.monitoringService) {
+          return {
+            result: {
+              success: false,
+              error: 'Service de monitoring indisponible.',
+            },
+          };
+        }
+        const health = await this.monitoringService.getSystemHealth();
+        return {
+          result: {
+            success: true,
+            ...health,
           },
         };
       }

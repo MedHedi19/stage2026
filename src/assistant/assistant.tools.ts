@@ -251,4 +251,41 @@ export const ASSISTANT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       properties: {},
     },
   },
+  {
+    name: 'query_mitre_alerts',
+    description:
+      'Recherche et résume les détections MITRE ATT&CK (par code technique comme T1046, T1190, T1498, par tactique comme Discovery, Reconnaissance, Initial Access, ou sur toutes les alertes récentes). ' +
+      "Retourne les tactiques, techniques, IPs sources impliquées et les alertes correspondantes.",
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        query: {
+          type: SchemaType.STRING,
+          description:
+            'Filtre optionnel : ID MITRE (ex. T1046, T1595.002), nom de technique ou tactique (ex. Discovery, Reconnaissance). Omettre pour un résumé global.',
+        },
+        hours: {
+          type: SchemaType.NUMBER,
+          description:
+            "Fenêtre temporelle en heures (par défaut 24h).",
+        },
+        limit: {
+          type: SchemaType.NUMBER,
+          description:
+            "Nombre maximum d'alertes détaillées à retourner (par défaut 20).",
+        },
+      },
+    },
+  },
+  {
+    name: 'get_system_health',
+    description:
+      'Vérifie en temps réel la santé et le monitoring des services de la plateforme SOC : ' +
+      'Suricata IDS, Wazuh Manager (:55000), Wazuh Indexer (:9200), Filebeat, MySQL, flux temps réel alerts.json, IPS ipset, agents Wazuh, et ressources serveur (CPU, RAM, disque, uptime). ' +
+      "Utilise cet outil quand l'utilisateur demande si les services fonctionnent, l'état du serveur, la RAM/CPU/disque, ou le statut des agents.",
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {},
+    },
+  },
 ];
