@@ -27,6 +27,33 @@ export class BlacklistService {
     private readonly whitelistService: WhitelistService,
   ) {}
 
+  private async resolveThreatIntel(
+    ip: string,
+    countryCode: string | null,
+    abuseScore: number | null,
+  ): Promise<{ countryCode: string | null; abuseScore: number | null }> {
+    if (countryCode || !ip) {
+      return { countryCode, abuseScore };
+    }
+    try {
+      const intel = await this.threatIntelService.checkIp(ip);
+      if (
+        intel &&
+        intel.countryCode &&
+        intel.countryCode !== 'N/A' &&
+        intel.countryCode !== 'n/a'
+      ) {
+        return {
+          countryCode: intel.countryCode,
+          abuseScore: abuseScore === null ? intel.abuseScore : abuseScore,
+        };
+      }
+    } catch {
+      // non-fatal
+    }
+    return { countryCode, abuseScore };
+  }
+
   /**
    * Block an IP address
    * @param ip - IP address to block
@@ -57,113 +84,110 @@ export class BlacklistService {
       throw new Error(`IP ${ip} exists in whitelist. Remove it from whitelist first.`);
     }
 
-    // If threatData or countryCode is missing, attempt quick lookup
     let finalCountryCode = threatData?.countryCode ?? null;
     let finalAbuseScore = threatData?.abuseScore ?? null;
     const finalAbuseCategories = threatData?.abuseCategories ?? null;
-
-    if (!finalCountryCode && ip) {
-      try {
-        const intel = await this.threatIntelService.checkIp(ip);
-        if (
-          intel &&
-          intel.countryCode &&
-          intel.countryCode !== 'N/A' &&
-          intel.countryCode !== 'n/a'
-        ) {
-          finalCountryCode = intel.countryCode;
-          if (finalAbuseScore === null) finalAbuseScore = intel.abuseScore;
-        }
-      } catch (err) {
-        // non-fatal
-      }
-    }
 
     // Check for ANY existing entry for this IP (regardless of active status)
     const anyExistingEntry = await this.blacklistRepository.findOne({
       where: { ip },
     });
 
-    if (anyExistingEntry) {
-      if (anyExistingEntry.active) {
-        // If missing country code, update it
-        if (!anyExistingEntry.countryCode && finalCountryCode) {
-          try {
-            anyExistingEntry.countryCode = finalCountryCode;
-            if (finalAbuseScore !== null)
-              anyExistingEntry.abuseScore = finalAbuseScore;
-            await this.blacklistRepository.save(anyExistingEntry);
-          } catch (err: any) {
-            this.logger.warn(
-              `Failed to update threatData for existing active IP ${ip}: ${err.message}`,
-            );
-          }
-        }
-        this.logger.log(
-          `IP ${ip} is already blacklisted, returning existing entry`,
-        );
-        return anyExistingEntry;
-      } else {
-        // Inactive (was previously unblocked) - reactivate it
+    if (anyExistingEntry && anyExistingEntry.active) {
+      const resolved = await this.resolveThreatIntel(
+        ip,
+        finalCountryCode,
+        finalAbuseScore,
+      );
+      finalCountryCode = resolved.countryCode;
+      finalAbuseScore = resolved.abuseScore;
+
+      if (!anyExistingEntry.countryCode && finalCountryCode) {
         try {
-          await this.firewallService.addToSet('blacklist', ip);
-        } catch (error: any) {
-          this.logger.error(
-            `Failed to add IP ${ip} to firewall blacklist: ${error.message}`,
+          anyExistingEntry.countryCode = finalCountryCode;
+          if (finalAbuseScore !== null)
+            anyExistingEntry.abuseScore = finalAbuseScore;
+          await this.blacklistRepository.save(anyExistingEntry);
+        } catch (err: any) {
+          this.logger.warn(
+            `Failed to update threatData for existing active IP ${ip}: ${err.message}`,
           );
-          throw error;
         }
-
-        // Update existing row core fields first
-        anyExistingEntry.active = true;
-        anyExistingEntry.reason = reason;
-        anyExistingEntry.source = source;
-        anyExistingEntry.addedBy = effectiveUsername;
-        anyExistingEntry.createdAt = new Date();
-
-        let savedEntry = await this.blacklistRepository.save(anyExistingEntry);
-        this.logger.log(
-          `Re-activated blocked IP ${ip} (source: ${source}, reason: ${reason})`,
-        );
-
-        // Separate threatData save step
-        if (
-          finalAbuseScore !== null ||
-          finalAbuseCategories !== null ||
-          finalCountryCode !== null
-        ) {
-          try {
-            savedEntry.abuseScore = finalAbuseScore ?? savedEntry.abuseScore;
-            savedEntry.abuseCategories =
-              finalAbuseCategories ?? savedEntry.abuseCategories;
-            savedEntry.countryCode = finalCountryCode ?? savedEntry.countryCode;
-            savedEntry = await this.blacklistRepository.save(savedEntry);
-          } catch (err: any) {
-            this.logger.warn(
-              `Failed to update threatData for re-activated IP ${ip}: ${err.message}`,
-            );
-          }
-        }
-
-        await this.auditService.log(
-          userId,
-          effectiveUsername,
-          'Add to Blacklist',
-          `${ip} - Reason: ${reason}`,
-          ip,
-        );
-        await this.historyService.record(
-          FirewallListType.BLACKLIST,
-          FirewallAction.ADD,
-          ip,
-          reason,
-          effectiveUsername,
-        );
-        return savedEntry;
       }
+      this.logger.log(
+        `IP ${ip} is already blacklisted, returning existing entry`,
+      );
+      return anyExistingEntry;
     }
 
-    // Add to firewall ipset
+    if (anyExistingEntry) {
+      // Inactive (was previously unblocked) - enforce kernel ipset block first
+      try {
+        await this.firewallService.addToSet('blacklist', ip);
+      } catch (error: any) {
+        this.logger.error(
+          `Failed to add IP ${ip} to firewall blacklist: ${error.message}`,
+        );
+        throw error;
+      }
+
+      const resolved = await this.resolveThreatIntel(
+        ip,
+        finalCountryCode,
+        finalAbuseScore,
+      );
+      finalCountryCode = resolved.countryCode;
+      finalAbuseScore = resolved.abuseScore;
+
+      // Update existing row core fields first
+      anyExistingEntry.active = true;
+      anyExistingEntry.reason = reason;
+      anyExistingEntry.source = source;
+      anyExistingEntry.addedBy = effectiveUsername;
+      anyExistingEntry.createdAt = new Date();
+
+      let savedEntry = await this.blacklistRepository.save(anyExistingEntry);
+      this.logger.log(
+        `Re-activated blocked IP ${ip} (source: ${source}, reason: ${reason})`,
+      );
+
+      // Separate threatData save step
+      if (
+        finalAbuseScore !== null ||
+        finalAbuseCategories !== null ||
+        finalCountryCode !== null
+      ) {
+        try {
+          savedEntry.abuseScore = finalAbuseScore ?? savedEntry.abuseScore;
+          savedEntry.abuseCategories =
+            finalAbuseCategories ?? savedEntry.abuseCategories;
+          savedEntry.countryCode = finalCountryCode ?? savedEntry.countryCode;
+          savedEntry = await this.blacklistRepository.save(savedEntry);
+        } catch (err: any) {
+          this.logger.warn(
+            `Failed to update threatData for re-activated IP ${ip}: ${err.message}`,
+          );
+        }
+      }
+
+      await this.auditService.log(
+        userId,
+        effectiveUsername,
+        'Add to Blacklist',
+        `${ip} - Reason: ${reason}`,
+        ip,
+      );
+      await this.historyService.record(
+        FirewallListType.BLACKLIST,
+        FirewallAction.ADD,
+        ip,
+        reason,
+        effectiveUsername,
+      );
+      return savedEntry;
+    }
+
+    // Add to firewall ipset before external threat intel lookup
     try {
       await this.firewallService.addToSet('blacklist', ip);
     } catch (error: any) {
@@ -172,6 +196,14 @@ export class BlacklistService {
       );
       throw error; // Rethrow - do NOT save DB row if firewall fails
     }
+
+    const resolved = await this.resolveThreatIntel(
+      ip,
+      finalCountryCode,
+      finalAbuseScore,
+    );
+    finalCountryCode = resolved.countryCode;
+    finalAbuseScore = resolved.abuseScore;
 
     // Save core block row immediately
     const entry = this.blacklistRepository.create({
