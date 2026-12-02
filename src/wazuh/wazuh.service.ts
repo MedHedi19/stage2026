@@ -7,6 +7,7 @@ import {
   classifyAlertCategory,
   consolidateCategories,
 } from '../common/alert-classifier';
+import { MitreInfo, resolveAlertMitre } from '../common/mitre-mapper';
 
 export interface WazuhAlert {
   id: string;
@@ -16,6 +17,7 @@ export interface WazuhAlert {
     level: number;
     description: string;
     groups: string[];
+    mitre?: MitreInfo;
   };
   agent: {
     id: string;
@@ -236,14 +238,20 @@ export class WazuhService {
         this.logger.debug(
           `Returning ${response.data.hits.hits.length} alerts from OpenSearch`,
         );
-        return response.data.hits.hits.map((hit) => ({
-          id: String(hit._source.id || hit._id),
-          timestamp: hit._source.timestamp,
-          rule: hit._source.rule,
-          agent: hit._source.agent,
-          event_type: hit._source.event_type || hit._source.data?.event_type,
-          data: hit._source.data || {},
-        }));
+        return response.data.hits.hits.map((hit) => {
+          const mitre = resolveAlertMitre(hit._source);
+          return {
+            id: String(hit._source.id || hit._id),
+            timestamp: hit._source.timestamp,
+            rule: {
+              ...hit._source.rule,
+              ...(mitre ? { mitre } : {}),
+            },
+            agent: hit._source.agent,
+            event_type: hit._source.event_type || hit._source.data?.event_type,
+            data: hit._source.data || {},
+          };
+        });
       }
 
       throw new Error('Wazuh alerts payload is empty');

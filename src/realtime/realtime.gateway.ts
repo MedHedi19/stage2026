@@ -17,6 +17,7 @@ import {
 } from '@nestjs/common';
 import * as fs from 'fs';
 import { WazuhAlert, WazuhService } from '../wazuh/wazuh.service';
+import { resolveAlertMitre } from '../common/mitre-mapper';
 import { WhitelistService } from '../firewall/whitelist.service';
 import { BlacklistService } from '../firewall/blacklist.service';
 import { ThreatIntelService } from '../firewall/threat-intel.service';
@@ -227,6 +228,8 @@ export class RealtimeGateway
       raw.id ||
       `${raw.timestamp}-${raw.rule.id || '0'}-${rawData.src_ip || ''}-${rawData.flow_id || ''}`;
 
+    const mitre = resolveAlertMitre(raw);
+
     return {
       id: String(alertId),
       timestamp: raw.timestamp,
@@ -235,6 +238,7 @@ export class RealtimeGateway
         level: Number(raw.rule.level ?? 0),
         description: raw.rule.description || 'Alert',
         groups: Array.isArray(raw.rule.groups) ? raw.rule.groups : [],
+        ...(mitre ? { mitre } : {}),
       },
       agent: raw.agent || { id: '000', name: 'local' },
       event_type: raw.event_type || rawData.event_type,

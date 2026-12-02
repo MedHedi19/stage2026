@@ -12,6 +12,11 @@ import {
   classifyAlertCategory,
   consolidateCategories,
 } from '../../common/alert-classifier';
+import {
+  formatMitreLabels,
+  MITRE_ID_TACTIC,
+  resolveAlertMitre,
+} from '../../common/mitre-mapper';
 
 interface Incident {
   id: number;
@@ -273,67 +278,13 @@ export class IncidentDetailGenerator implements ReportGenerator {
   }
 
   private mapAlertToMitre(alert: any): string[] {
-    const techniques: string[] = [];
-    const description = (alert.rule.description || '').toLowerCase();
-    const groups = alert.rule.groups || [];
-
-    // MITRE ATT&CK technique mapping based on alert patterns
-    const mitreMapping: Record<string, string[]> = {
-      'brute force': ['T1110 - Brute Force'],
-      ssh: ['T1021.004 - Remote Services: SSH'],
-      'web attack': ['T1190 - Exploit Public-Facing Application'],
-      'sql injection': [
-        'T1190 - Exploit Public-Facing Application',
-        'T1055 - Injection',
-      ],
-      xss: ['T1055.002 - Injection: HTML Injection'],
-      malware: [
-        'T1106 - Execution through API',
-        'T1059 - Command-Line Interface',
-      ],
-      trojan: ['T1106 - Execution through API'],
-      ransomware: ['T1486 - Data Encrypted for Impact'],
-      phishing: ['T1566 - Phishing'],
-      reconnaissance: ['T1590 - Gather Victim Network Information'],
-      'lateral movement': ['T1021 - Remote Services'],
-      'privilege escalation': ['T1068 - Exploitation for Privilege Escalation'],
-      persistence: ['T1053 - Scheduled Task/Job'],
-      exfiltration: ['T1041 - Exfiltration Over C2 Channel'],
-      'command and control': ['T1071 - Application Layer Protocol'],
-      'authentication failed': ['T1110 - Brute Force'],
-      ids: ['T1071 - Application Layer Protocol'],
-      suricata: ['T1071 - Application Layer Protocol'],
-      attack: ['T1566 - Phishing'],
-      vulnerability: ['T1190 - Exploit Public-Facing Application'],
-    };
-
-    // Check description patterns
-    Object.entries(mitreMapping).forEach(([pattern, technique]) => {
-      if (description.includes(pattern)) {
-        techniques.push(...technique);
-      }
-    });
-
-    // Check rule groups
-    groups.forEach((group) => {
-      const groupLower = group.toLowerCase();
-      Object.entries(mitreMapping).forEach(([pattern, technique]) => {
-        if (groupLower.includes(pattern)) {
-          techniques.push(...technique);
-        }
-      });
-    });
-
-    // Default technique if no match
-    if (techniques.length === 0) {
-      techniques.push('T1560 - Archive Collected Data');
-    }
-
-    return [...new Set(techniques)]; // Remove duplicates
+    const mitre = resolveAlertMitre(alert);
+    return formatMitreLabels(mitre);
   }
 
   private mapToMitreAttck(incidents: ProcessedIncident[]) {
     const tactics: Record<string, string[]> = {
+      Reconnaissance: [],
       'Initial Access': [],
       Execution: [],
       Persistence: [],
@@ -350,7 +301,7 @@ export class IncidentDetailGenerator implements ReportGenerator {
 
     incidents.forEach((incident) => {
       incident.mitreTechniques.forEach((technique) => {
-        const tactic = this.mapTechniqueToTactic(technique);
+        const tactic = this.mapTechniqueToTactic(technique, incident.alerts);
         if (tactic && tactics[tactic]) {
           if (!tactics[tactic].includes(technique)) {
             tactics[tactic].push(technique);
@@ -362,28 +313,20 @@ export class IncidentDetailGenerator implements ReportGenerator {
     return tactics;
   }
 
-  private mapTechniqueToTactic(technique: string): string {
-    const tacticMapping: Record<string, string> = {
-      T1110: 'Credential Access',
-      'T1021.004': 'Lateral Movement',
-      T1190: 'Initial Access',
-      T1055: 'Defense Evasion',
-      'T1055.002': 'Defense Evasion',
-      T1106: 'Execution',
-      T1059: 'Execution',
-      T1486: 'Impact',
-      T1566: 'Initial Access',
-      T1590: 'Discovery',
-      T1021: 'Lateral Movement',
-      T1068: 'Privilege Escalation',
-      T1053: 'Persistence',
-      T1041: 'Exfiltration',
-      T1071: 'Command and Control',
-      T1560: 'Collection',
-    };
-
+  private mapTechniqueToTactic(technique: string, alerts: any[] = []): string {
     const techniqueId = technique.split(' - ')[0];
-    return tacticMapping[techniqueId] || 'Discovery';
+    if (MITRE_ID_TACTIC[techniqueId]) {
+      return MITRE_ID_TACTIC[techniqueId];
+    }
+
+    for (const alert of alerts) {
+      const mitre = resolveAlertMitre(alert);
+      if (mitre && mitre.id.includes(techniqueId) && mitre.tactic.length > 0) {
+        return mitre.tactic[0];
+      }
+    }
+
+    return 'Discovery';
   }
 
   private analyzeResponseTimes(incidents: ProcessedIncident[]) {

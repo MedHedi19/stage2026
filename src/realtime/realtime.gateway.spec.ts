@@ -103,6 +103,13 @@ describe('RealtimeGateway', () => {
       'new-alert',
       expect.objectContaining({
         id: '1796228526.1',
+        rule: expect.objectContaining({
+          mitre: {
+            id: ['T1046'],
+            tactic: ['Discovery'],
+            technique: ['Network Service Discovery'],
+          },
+        }),
         data: expect.objectContaining({
           src_ip: '192.168.101.130',
           src_port: 39955,
